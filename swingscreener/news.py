@@ -30,6 +30,7 @@ class NewsItem:
     published: str = ""
     summary: str = ""
     tickers: list = field(default_factory=list)
+    tier: float = 1.0   # NEW: source tier weight (1.0 = neutral)
 
     @property
     def headline(self):
@@ -53,6 +54,18 @@ def extract_tickers(text, known=None):
     return sorted(found)
 
 
+def _item_tier(source_name):
+    """Map a feed source name to its tier weight."""
+    sn = (source_name or "").lower()
+    for tier_key, w in {
+        "bloomberg": 1.2, "reuters": 1.2, "cnbc": 1.15,
+        "marketwatch": 1.1, "seeking alpha": 0.9,
+    }.items():
+        if tier_key in sn:
+            return w
+    return 1.0
+
+
 def collect_rss(limit_per_feed=20):
     items, notes = [], []
     try:
@@ -67,10 +80,15 @@ def collect_rss(limit_per_feed=20):
                 notes.append(f"{source}: no entries (feed moved or blocked)")
                 continue
             for e in entries:
+                title = str(e.get("title", "")).strip()
+                if not title:
+                    continue
                 items.append(NewsItem(
-                    source=source, title=str(e.get("title", "")).strip(),
-                    link=str(e.get("link", "")), published=str(e.get("published", "")),
-                    summary=str(e.get("summary", ""))[:400]))
+                    source=source, title=title, link=str(e.get("link", "")),
+                    published=str(e.get("published", "")),
+                    summary=str(e.get("summary", ""))[:400],
+                    tickers=[],  # will be filled in group_by_ticker; tier set below
+                    tier=_item_tier(source)))  # NEW
         except Exception as exc:
             notes.append(f"{source}: {exc}")
     return items, notes
@@ -90,7 +108,9 @@ def collect_newsapi(key, page_size=50):
             source=((a.get("source") or {}).get("name") or "NewsAPI"),
             title=str(a.get("title") or "").strip(), link=str(a.get("url") or ""),
             published=str(a.get("publishedAt") or ""),
-            summary=str(a.get("description") or "")[:400]) for a in arts], []
+            summary=str(a.get("description") or "")[:400],
+            tickers=[], tier=_item_tier(((a.get("source") or {}).get("name") or "NewsAPI")))  # NEW
+            for a in arts], []
     except Exception as exc:
         return [], [f"NewsAPI: {exc}"]
 
@@ -101,9 +121,27 @@ def collect_news():
     extra, extra_notes = collect_newsapi(os.environ.get("NEWSAPI_KEY", "").strip())
     notes.extend(extra_notes)
     items = [i for i in items if i.title] + [i for i in extra if i.title]
+    # NEW: filter out non-directional headlines (reject-list)
+    items = [i for i in items if not _reject_title(i.title + " " + i.summary)]
     for i in items:
         i.tickers = extract_tickers(i.title + " " + i.summary, known)
     return items, notes
+
+
+def _reject_title(title):
+    """Same rejection logic as in sentiment.py — kept minimal here."""
+    t = (title or "").lower()
+    if t.endswith("?"):
+        return True
+    if re.search(r"\bvs\.", t):
+        return True
+    if re.search(r"\bprice \b", t) and not any(k in t for k in ["raises", "cuts", "beats", "misses"]):
+        if not re.search(r"\$[A-Z]{1,5}\b", t) and not re.search(r"\b[A-Z]{2,5}\b", t):
+            return True
+    if re.search(r"\b(down|up)\b.*%\b", t) and not any(w in t for w in ["surge", "jumps", "gains", "rise"]):
+        if not re.search(r"\$[A-Z]{1,5}\b", t):
+            return True
+    return False
 
 
 def group_by_ticker(items):
@@ -118,7 +156,7 @@ GOOGLE_NEWS_URL = "https://news.google.com/rss/search"
 
 
 def collect_per_ticker(tickers, limit=4):
-    """Per-ticker Google News RSS - guarantees a headline for each symbol."""
+    """Per-ticker Google News RSS — guarantees a headline for each symbol."""
     try:
         import feedparser
     except Exception:
@@ -141,7 +179,7 @@ def collect_per_ticker(tickers, limit=4):
                     link=str(e.get("link", "")),
                     published=str(e.get("published", "")),
                     summary=str(e.get("summary", ""))[:400],
-                    tickers=[tk]))
+                    tickers=[tk], tier=_item_tier("Google News")))
         except Exception as exc:
             notes.append(f"Google News({tk}): {exc}")
     return items, notes

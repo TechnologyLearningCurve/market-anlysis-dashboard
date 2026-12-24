@@ -7,7 +7,7 @@ from . import market, news, report, screen
 from .sentiment import score_ticker
 
 
-def run(top_n=5, forced=None, extra_news=True):
+def run(top_n=5, forced=None, extra_news=True, threshold=screen.SPIKE_THRESHOLD):
     items, notes = news.collect_news()
     for n in notes:
         print(f"  note: {n}")
@@ -75,12 +75,14 @@ def main(argv=None):
     ap.add_argument("--demo", action="store_true", help="offline synthetic run")
     ap.add_argument("--tickers", default="", help="comma list, e.g. NVDA,AMD,TSLA")
     ap.add_argument("--top", type=int, default=5, help="slots per side")
+    ap.add_argument("--threshold", type=float, default=screen.SPIKE_THRESHOLD,
+                help="volume spike threshold (default 1.5)")
     args = ap.parse_args(argv)
     if args.demo:
         from .demo import run_demo
         return run_demo(args.top)
     forced = [t for t in args.tickers.split(",") if t.strip()]
-    return run(args.top, forced)
+    return run(args.top, forced, threshold=args.threshold)
 
 
 if __name__ == "__main__":
